@@ -3,23 +3,55 @@ import subprocess
 import yt_dlp
 import time
 
-PASTA = "./Downloads"
-ARQUIVO_LINKS = "./links.txt"
-
-os.makedirs(PASTA, exist_ok=True)
+def perguntar_config():
 
 
-def converter_normalizar_repetir(entrada, saida):
+    pasta = "./Downloads"
+    arquivo_links = "./links"
 
+    converter = input("Converter para MP3? (s/n): ").lower() == "s"
+    normalizar = input("Normalizar áudio? (s/n): ").lower() == "s"
+    repetir = input("Repetir áudio 2x? (s/n): ").lower() == "s"
+
+    apagar = input("Apagar arquivo original? (s/n): ").lower() == "s"
+    playlist = input("Baixar playlist inteira? (s/n): ").lower() == "s"
+
+    bitrate = input("Bitrate (default: 192k): ").strip() or "192k"
+
+    return {
+        "pasta": pasta,
+        "arquivo_links": arquivo_links,
+        "converter": converter,
+        "normalizar": normalizar,
+        "repetir": repetir,
+        "apagar": apagar,
+        "playlist": playlist,
+        "bitrate": bitrate
+    }
+
+def montar_filtro(config):
+    filtros = []
+
+    if config["normalizar"]:
+        filtros.append("loudnorm=I=-16:TP=-1.5:LRA=11")
+
+    filtro_base = ",".join(filtros) if filtros else "anull"
+
+    if config["repetir"]:
+        return f"[0:a]{filtro_base}[a];[a][a]concat=n=2:v=0:a=1"
+
+    return f"[0:a]{filtro_base}"
+
+
+def converter_audio(entrada, saida, config):
     comando = [
         "ffmpeg",
         "-i", entrada,
-        "-filter_complex",
-        "[0:a]loudnorm=I=-16:TP=-1.5:LRA=11[a];[a][a]concat=n=2:v=0:a=1",
+        "-filter_complex", montar_filtro(config),
         "-vn",
         "-ar", "44100",
         "-ac", "2",
-        "-b:a", "192k",
+        "-b:a", config["bitrate"],
         saida,
         "-y"
     ]
@@ -27,19 +59,14 @@ def converter_normalizar_repetir(entrada, saida):
     subprocess.run(comando, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def baixar_audio(link):
-
-    tentativas = 3
-
-    for tentativa in range(1, tentativas + 1):
-
-        print(f"Baixando: {link}  (tentativa {tentativa}/{tentativas})")
+def baixar_audio(link, config):
+    for tentativa in range(3):
 
         ydl_opts = {
-            "outtmpl": os.path.join(PASTA, "%(title)s [%(id)s].%(ext)s"),
+            "outtmpl": os.path.join(config["pasta"], "%(title)s [%(id)s].%(ext)s"),
             "format": "bestaudio/best",
-            "noplaylist": False,
-            "quiet": False,
+            "noplaylist": not config["playlist"],
+            "quiet": True,
         }
 
         try:
@@ -50,103 +77,57 @@ def baixar_audio(link):
             if os.path.exists(arquivo):
                 return arquivo, info
 
-        except Exception as e:
-            print(f"Erro na tentativa {tentativa}: {e}")
+        except:
+            time.sleep(1)
 
-        time.sleep(1)
-
-    print(f"FALHA ao baixar: {link}")
     return None, None
 
-
-
-def processar_link(link):
-
-    arquivo, info = baixar_audio(link)
+def processar_link(link, config):
+    arquivo, info = baixar_audio(link, config)
     if not arquivo:
         return None
 
-    mp3 = os.path.splitext(arquivo)[0] + ".mp3"
+    arquivo_final = arquivo
 
-    print("Convertendo, normalizando e duplicando...")
-    converter_normalizar_repetir(arquivo, mp3)
+    if config["converter"]:
+        mp3 = os.path.splitext(arquivo)[0] + ".mp3"
 
-    if arquivo != mp3 and os.path.exists(arquivo):
-        os.remove(arquivo)
+        converter_audio(arquivo, mp3, config)
 
-    print(f"Finalizado: {mp3}")
+        if config["apagar"] and os.path.exists(arquivo):
+            os.remove(arquivo)
+
+        arquivo_final = mp3
 
     return {
         "titulo": info.get("title", "???"),
-        "id": info.get("id", "???"),
-        "arquivo": os.path.abspath(mp3),
+        "arquivo": os.path.abspath(arquivo_final),
         "link": link,
     }
 
 
-def ler_links():
-
-    if not os.path.exists(ARQUIVO_LINKS):
-        print(f"Arquivo {ARQUIVO_LINKS} não encontrado")
+def ler_links(path):
+    if not os.path.exists(path):
         return []
 
-    with open(ARQUIVO_LINKS, "r", encoding="utf-8") as f:
-        links = [linha.strip() for linha in f if linha.strip()]
+    with open(path, "r", encoding="utf-8") as f:
+        return [l.strip() for l in f if l.strip()]
 
-    return links
-
-
-def baixar_lista(links):
-
-    resultados = []
-    falhas = []
-
-    for link in links:
-        r = processar_link(link)
-
-        if r:
-            resultados.append(r)
-        else:
-            falhas.append(link)
-
-    log_path = os.path.join(PASTA, "log.txt")
-
-    with open(log_path, "w", encoding="utf-8") as log:
-
-        log.write("LOG DOS ARQUIVOS GERADOS\n")
-        log.write("==========================\n\n")
-
-        for i, item in enumerate(resultados, start=1):
-
-            log.write(f"{i} - {item['arquivo']}\n")
-            log.write(f"     Título: {item['titulo']}\n")
-            log.write(f"     ID:     {item['id']}\n")
-            log.write(f"     Link:   {item['link']}\n\n")
-
-        if falhas:
-            log.write("\n\nFALHAS:\n")
-            for f in falhas:
-                log.write(f" - {f}\n")
-
-    print("\nLog gerado em:", log_path)
-
-    print("\n==============================")
-    print("PROCESSO FINALIZADO")
-    print(f"Sucesso: {len(resultados)}/{len(links)}")
-    print(f"Falhas: {len(falhas)}")
-
-    if falhas:
-        print("\nLinks que falharam:")
-        for f in falhas:
-            print(" -", f)
-
-    print("==============================\n")
 
 if __name__ == "__main__":
+    config = perguntar_config()
 
-    lista_de_links = ler_links()
+    os.makedirs(config["pasta"], exist_ok=True)
 
-    if not lista_de_links:
+    links = ler_links(config["arquivo_links"])
+
+    if not links:
         print("Nenhum link encontrado.")
     else:
-        baixar_lista(lista_de_links)
+        sucesso = 0
+
+        for link in links:
+            if processar_link(link, config):
+                sucesso += 1
+
+        print(f"\nFinalizado: {sucesso}/{len(links)}")
